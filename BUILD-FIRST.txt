@@ -1,0 +1,1 @@
+Open PowerShell in this folder. Confirm `java -version` shows JDK 21 and `mvn -version` works. Run `mvn clean package -DskipTests` before starting the applications.
