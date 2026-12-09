@@ -1,0 +1,210 @@
+name: LuxeRetail AWS DevSecOps Deployment
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  AWS_REGION: ap-southeast-2
+  AWS_ACCOUNT_ID: "849248223386"
+  ECS_CLUSTER: luxeretail-cluster
+  IMAGE_TAG: ${{ github.sha }}
+
+jobs:
+  build-scan-deploy:
+    name: Build, Scan and Deploy
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+
+      - name: Maven build and SonarCloud quality gate
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        run: >
+          mvn -B clean verify
+          org.sonarsource.scanner.maven:sonar-maven-plugin:sonar
+          -Dsonar.projectKey=ShamaShamini_LuxeRetail-Microservices
+          -Dsonar.organization=shamashamini
+          -Dsonar.host.url=https://sonarcloud.io
+          -Dsonar.qualitygate.wait=true
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Login to Amazon ECR
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build Docker images
+        run: |
+          REGISTRY="${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com"
+
+          docker build -f api-gateway/Dockerfile \
+            -t "$REGISTRY/luxeretail-api-gateway:$IMAGE_TAG" \
+            -t "luxeretail-api-gateway:$IMAGE_TAG" .
+
+          docker build -f discovery-server/Dockerfile \
+            -t "$REGISTRY/luxeretail-discovery-server:$IMAGE_TAG" \
+            -t "luxeretail-discovery-server:$IMAGE_TAG" .
+
+          docker build -f inventory-service/Dockerfile \
+            -t "$REGISTRY/luxeretail-inventory:$IMAGE_TAG" \
+            -t "luxeretail-inventory:$IMAGE_TAG" .
+
+          docker build -f order-service/Dockerfile \
+            -t "$REGISTRY/luxeretail-order:$IMAGE_TAG" \
+            -t "luxeretail-order:$IMAGE_TAG" .
+
+      - name: Trivy scan - API Gateway
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          scan-type: image
+          image-ref: luxeretail-api-gateway:${{ github.sha }}
+          scanners: vuln,secret
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+
+      - name: Trivy scan - Discovery Server
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          scan-type: image
+          image-ref: luxeretail-discovery-server:${{ github.sha }}
+          scanners: vuln,secret
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+
+      - name: Trivy scan - Inventory
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          scan-type: image
+          image-ref: luxeretail-inventory:${{ github.sha }}
+          scanners: vuln,secret
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+
+      - name: Trivy scan - Order
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          scan-type: image
+          image-ref: luxeretail-order:${{ github.sha }}
+          scanners: vuln,secret
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+
+      - name: Push images to Amazon ECR
+        run: |
+          REGISTRY="${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com"
+
+          docker push "$REGISTRY/luxeretail-api-gateway:$IMAGE_TAG"
+          docker push "$REGISTRY/luxeretail-discovery-server:$IMAGE_TAG"
+          docker push "$REGISTRY/luxeretail-inventory:$IMAGE_TAG"
+          docker push "$REGISTRY/luxeretail-order:$IMAGE_TAG"
+
+      - name: Deploy to Amazon ECS
+        run: |
+          set -euo pipefail
+
+          deploy_service() {
+            FAMILY="$1"
+            SERVICE="$2"
+            CONTAINER="$3"
+            REPOSITORY="$4"
+
+            echo "Deploying $SERVICE..."
+
+            IMAGE="${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com/${REPOSITORY}:${IMAGE_TAG}"
+
+            aws ecs describe-task-definition \
+              --task-definition "$FAMILY" \
+              --region "$AWS_REGION" \
+              --query taskDefinition \
+              --output json > task-definition.json
+
+            jq --arg IMAGE "$IMAGE" --arg NAME "$CONTAINER" '
+              if ([.containerDefinitions[] | select(.name == $NAME)] | length) != 1
+              then error("Expected container not found or duplicated: " + $NAME)
+              else
+                .containerDefinitions |= map(
+                  if .name == $NAME then .image = $IMAGE else . end
+                )
+              end
+              | del(
+                  .taskDefinitionArn,
+                  .revision,
+                  .status,
+                  .requiresAttributes,
+                  .compatibilities,
+                  .registeredAt,
+                  .registeredBy,
+                  .deregisteredAt
+                )
+            ' task-definition.json > task-definition-new.json
+
+            NEW_TASK_DEFINITION=$(aws ecs register-task-definition \
+              --cli-input-json file://task-definition-new.json \
+              --region "$AWS_REGION" \
+              --query 'taskDefinition.taskDefinitionArn' \
+              --output text)
+
+            echo "Registered: $NEW_TASK_DEFINITION"
+
+            aws ecs update-service \
+              --cluster "$ECS_CLUSTER" \
+              --service "$SERVICE" \
+              --task-definition "$NEW_TASK_DEFINITION" \
+              --region "$AWS_REGION" \
+              --output json > /dev/null
+
+            aws ecs wait services-stable \
+              --cluster "$ECS_CLUSTER" \
+              --services "$SERVICE" \
+              --region "$AWS_REGION"
+
+            echo "$SERVICE deployment completed."
+          }
+
+          deploy_service \
+            luxeretail-discovery-server \
+            luxeretail-discovery-server-service \
+            discovery-server \
+            luxeretail-discovery-server
+
+          deploy_service \
+            luxeretail-inventory \
+            luxeretail-inventory-service \
+            inventory-service \
+            luxeretail-inventory
+
+          deploy_service \
+            luxeretail-order \
+            luxeretail-order-service \
+            order-service \
+            luxeretail-order
+
+          deploy_service \
+            luxeretail-api-gateway \
+            luxeretail-api-gateway-service \
+            api-gateway \
+            luxeretail-api-gateway
