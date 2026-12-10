@@ -14,7 +14,7 @@ env:
   AWS_REGION: ap-southeast-2
   AWS_ACCOUNT_ID: "849248223386"
   ECS_CLUSTER: luxeretail-cluster
-  IMAGE_TAG: ${{ github.sha }}
+  IMAGE_TAG: ${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
 
 jobs:
   build-scan-deploy:
@@ -57,6 +57,8 @@ jobs:
 
       - name: Build Docker images
         run: |
+          set -euo pipefail
+
           REGISTRY="${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com"
 
           docker build -f api-gateway/Dockerfile \
@@ -79,7 +81,7 @@ jobs:
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: image
-          image-ref: luxeretail-api-gateway:${{ github.sha }}
+          image-ref: luxeretail-api-gateway:${{ env.IMAGE_TAG }}
           scanners: vuln,secret
           severity: HIGH,CRITICAL
           ignore-unfixed: true
@@ -89,7 +91,7 @@ jobs:
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: image
-          image-ref: luxeretail-discovery-server:${{ github.sha }}
+          image-ref: luxeretail-discovery-server:${{ env.IMAGE_TAG }}
           scanners: vuln,secret
           severity: HIGH,CRITICAL
           ignore-unfixed: true
@@ -99,7 +101,7 @@ jobs:
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: image
-          image-ref: luxeretail-inventory:${{ github.sha }}
+          image-ref: luxeretail-inventory:${{ env.IMAGE_TAG }}
           scanners: vuln,secret
           severity: HIGH,CRITICAL
           ignore-unfixed: true
@@ -109,7 +111,7 @@ jobs:
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: image
-          image-ref: luxeretail-order:${{ github.sha }}
+          image-ref: luxeretail-order:${{ env.IMAGE_TAG }}
           scanners: vuln,secret
           severity: HIGH,CRITICAL
           ignore-unfixed: true
@@ -117,6 +119,8 @@ jobs:
 
       - name: Push images to Amazon ECR
         run: |
+          set -euo pipefail
+
           REGISTRY="${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com"
 
           docker push "$REGISTRY/luxeretail-api-gateway:$IMAGE_TAG"
