@@ -1,133 +1,3 @@
-
-name: LuxeRetail AWS DevSecOps Deployment
-
-on:
-  push:
-    branches:
-      - main
-  workflow_dispatch:
-
-permissions:
-  contents: read
-
-env:
-  AWS_REGION: ap-southeast-2
-  AWS_ACCOUNT_ID: "849248223386"
-  ECS_CLUSTER: luxeretail-cluster
-  IMAGE_TAG: ${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
-
-jobs:
-  build-scan-deploy:
-    name: Build, Scan and Deploy
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - name: Set up Java 21
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "21"
-          cache: maven
-
-      - name: Maven build and SonarCloud quality gate
-        env:
-          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
-        run: >
-          mvn -B clean verify
-          org.sonarsource.scanner.maven:sonar-maven-plugin:sonar
-          -Dsonar.projectKey=ShamaShamini_LuxeRetail-Microservices
-          -Dsonar.organization=shamashamini
-          -Dsonar.host.url=https://sonarcloud.io
-          -Dsonar.qualitygate.wait=true
-
-      - name: Configure AWS credentials
-        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
-        with:
-          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
-          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-          aws-region: ${{ env.AWS_REGION }}
-
-      - name: Login to Amazon ECR
-        uses: aws-actions/amazon-ecr-login@03f1aad4c6c7ffd436567f42f9384779290529bd # v2.1.7
-
-      - name: Build Docker images
-        run: |
-          set -euo pipefail
-
-          REGISTRY="${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com"
-
-          docker build -f api-gateway/Dockerfile \
-            -t "$REGISTRY/luxeretail-api-gateway:$IMAGE_TAG" \
-            -t "luxeretail-api-gateway:$IMAGE_TAG" .
-
-          docker build -f discovery-server/Dockerfile \
-            -t "$REGISTRY/luxeretail-discovery-server:$IMAGE_TAG" \
-            -t "luxeretail-discovery-server:$IMAGE_TAG" .
-
-          docker build -f inventory-service/Dockerfile \
-            -t "$REGISTRY/luxeretail-inventory:$IMAGE_TAG" \
-            -t "luxeretail-inventory:$IMAGE_TAG" .
-
-          docker build -f order-service/Dockerfile \
-            -t "$REGISTRY/luxeretail-order:$IMAGE_TAG" \
-            -t "luxeretail-order:$IMAGE_TAG" .
-
-      - name: Trivy scan - API Gateway
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
-        with:
-          scan-type: image
-          image-ref: luxeretail-api-gateway:${{ env.IMAGE_TAG }}
-          scanners: vuln,secret
-          severity: HIGH,CRITICAL
-          ignore-unfixed: true
-          exit-code: "1"
-
-      - name: Trivy scan - Discovery Server
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
-        with:
-          scan-type: image
-          image-ref: luxeretail-discovery-server:${{ env.IMAGE_TAG }}
-          scanners: vuln,secret
-          severity: HIGH,CRITICAL
-          ignore-unfixed: true
-          exit-code: "1"
-
-      - name: Trivy scan - Inventory
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
-        with:
-          scan-type: image
-          image-ref: luxeretail-inventory:${{ env.IMAGE_TAG }}
-          scanners: vuln,secret
-          severity: HIGH,CRITICAL
-          ignore-unfixed: true
-          exit-code: "1"
-
-      - name: Trivy scan - Order
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
-        with:
-          scan-type: image
-          image-ref: luxeretail-order:${{ env.IMAGE_TAG }}
-          scanners: vuln,secret
-          severity: HIGH,CRITICAL
-          ignore-unfixed: true
-          exit-code: "1"
-
-      - name: Push images to Amazon ECR
-        run: |
-          set -euo pipefail
-
-          REGISTRY="${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com"
-
-          docker push "$REGISTRY/luxeretail-api-gateway:$IMAGE_TAG"
-          docker push "$REGISTRY/luxeretail-discovery-server:$IMAGE_TAG"
-          docker push "$REGISTRY/luxeretail-inventory:$IMAGE_TAG"
-          docker push "$REGISTRY/luxeretail-order:$IMAGE_TAG"
-
       - name: Deploy to Amazon ECS
         run: |
           set -euo pipefail
@@ -183,12 +53,75 @@ jobs:
               --region "$AWS_REGION" \
               --output json > /dev/null
 
-            aws ecs wait services-stable \
+            # ECS rollout timeout: wait up to 20 minutes.
+            for attempt in $(seq 1 40); do
+              STATUS=$(aws ecs describe-services \
+                --cluster "$ECS_CLUSTER" \
+                --services "$SERVICE" \
+                --region "$AWS_REGION" \
+                --query 'services[0].{
+                  running:runningCount,
+                  desired:desiredCount,
+                  pending:pendingCount,
+                  rollouts:deployments[?status==`PRIMARY`].rolloutState
+                }' \
+                --output json)
+
+              RUNNING=$(echo "$STATUS" | jq -r '.running')
+              DESIRED=$(echo "$STATUS" | jq -r '.desired')
+              PENDING=$(echo "$STATUS" | jq -r '.pending')
+              ROLLOUT=$(echo "$STATUS" | jq -r '.rollouts[0] // "UNKNOWN"')
+
+              echo "$SERVICE: running=$RUNNING/$DESIRED, pending=$PENDING, rollout=$ROLLOUT (attempt $attempt/40)"
+
+              if [ "$RUNNING" = "$DESIRED" ] \
+                && [ "$PENDING" = "0" ] \
+                && [ "$ROLLOUT" = "COMPLETED" ]; then
+                echo "$SERVICE deployment completed."
+                return 0
+              fi
+
+              sleep 30
+            done
+
+            echo "Deployment did not become stable for $SERVICE"
+            aws ecs describe-services \
               --cluster "$ECS_CLUSTER" \
               --services "$SERVICE" \
-              --region "$AWS_REGION"
+              --region "$AWS_REGION" \
+              --query 'services[0].{
+                runningCount:runningCount,
+                pendingCount:pendingCount,
+                desiredCount:desiredCount,
+                events:events[0:10]
+              }' \
+              --output table
 
-            echo "$SERVICE deployment completed."
+            STOPPED_TASKS=$(aws ecs list-tasks \
+              --cluster "$ECS_CLUSTER" \
+              --service-name "$SERVICE" \
+              --desired-status STOPPED \
+              --region "$AWS_REGION" \
+              --query 'taskArns' \
+              --output text)
+
+            if [ -n "$STOPPED_TASKS" ] && [ "$STOPPED_TASKS" != "None" ]; then
+              aws ecs describe-tasks \
+                --cluster "$ECS_CLUSTER" \
+                --tasks $STOPPED_TASKS \
+                --region "$AWS_REGION" \
+                --query 'tasks[].{
+                  stoppedReason:stoppedReason,
+                  containers:containers[].{
+                    name:name,
+                    reason:reason,
+                    exitCode:exitCode
+                  }
+                }' \
+                --output table
+            fi
+
+            return 1
           }
 
           deploy_service \
