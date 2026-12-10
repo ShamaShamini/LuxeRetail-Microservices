@@ -74,7 +74,7 @@ jobs:
             -t "luxeretail-order:$IMAGE_TAG" .
 
       - name: Trivy scan - API Gateway
-        uses: aquasecurity/trivy-action@0.36.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           scan-type: image
           image-ref: luxeretail-api-gateway:${{ github.sha }}
@@ -84,7 +84,7 @@ jobs:
           exit-code: "1"
 
       - name: Trivy scan - Discovery Server
-        uses: aquasecurity/trivy-action@0.36.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           scan-type: image
           image-ref: luxeretail-discovery-server:${{ github.sha }}
@@ -94,7 +94,7 @@ jobs:
           exit-code: "1"
 
       - name: Trivy scan - Inventory
-        uses: aquasecurity/trivy-action@0.36.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           scan-type: image
           image-ref: luxeretail-inventory:${{ github.sha }}
@@ -104,7 +104,7 @@ jobs:
           exit-code: "1"
 
       - name: Trivy scan - Order
-        uses: aquasecurity/trivy-action@0.36.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           scan-type: image
           image-ref: luxeretail-order:${{ github.sha }}
