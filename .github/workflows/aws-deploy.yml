@@ -189,7 +189,7 @@ jobs:
 
           deploy_service \
             luxeretail-discovery-server \
-            luxeretail-discovery-server-service \
+            luxeretail-discovery-server-service-tdr8m472 \
             discovery-server \
             luxeretail-discovery-server
 
