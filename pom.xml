@@ -1,4 +1,5 @@
 
+
 <project xmlns="http://maven.apache.org/POM/4.0.0"
          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
          xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
@@ -11,15 +12,15 @@
     <packaging>pom</packaging>
 
     <!-- Microservice modules -->
-   <modules>
-    <module>discovery-server</module>
-    <module>api-gateway</module>
-    <module>inventory-service</module>
-    <module>order-service</module>
-    <module>product-service</module>
-    <module>payment-service</module>
-    <module>flash-sale-service</module>
-</modules>
+    <modules>
+        <module>discovery-server</module>
+        <module>api-gateway</module>
+        <module>inventory-service</module>
+        <module>order-service</module>
+        <module>product-service</module>
+        <module>payment-service</module>
+        <module>flash-sale-service</module>
+    </modules>
 
     <!-- Project properties -->
     <properties>
@@ -28,6 +29,12 @@
         <spring-cloud.version>2025.1.5</spring-cloud.version>
         <maven.compiler.release>21</maven.compiler.release>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+
+        <jacoco.version>0.8.14</jacoco.version>
+
+        <sonar.coverage.jacoco.xmlReportPaths>
+            **/target/site/jacoco/jacoco.xml
+        </sonar.coverage.jacoco.xmlReportPaths>
     </properties>
 
     <!-- Dependency management -->
@@ -74,11 +81,18 @@
                     </configuration>
                 </plugin>
 
+                <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-surefire-plugin</artifactId>
+                    <version>3.5.4</version>
+                </plugin>
+
             </plugins>
         </pluginManagement>
 
         <plugins>
 
+            <!-- Spring Boot packaging -->
             <plugin>
                 <groupId>org.springframework.boot</groupId>
                 <artifactId>spring-boot-maven-plugin</artifactId>
@@ -89,6 +103,32 @@
                             <goal>repackage</goal>
                         </goals>
                     </execution>
+                </executions>
+            </plugin>
+
+            <!-- JaCoCo test coverage -->
+            <plugin>
+                <groupId>org.jacoco</groupId>
+                <artifactId>jacoco-maven-plugin</artifactId>
+                <version>${jacoco.version}</version>
+
+                <executions>
+
+                    <execution>
+                        <id>prepare-agent</id>
+                        <goals>
+                            <goal>prepare-agent</goal>
+                        </goals>
+                    </execution>
+
+                    <execution>
+                        <id>generate-coverage-report</id>
+                        <phase>verify</phase>
+                        <goals>
+                            <goal>report</goal>
+                        </goals>
+                    </execution>
+
                 </executions>
             </plugin>
 

@@ -25,9 +25,9 @@ public class ProductServiceImpl implements ProductService {
     @Override
     public Product createProduct(ProductRequest request) {
 
-        if (productRepository.existsBySku(request.getSku())) {
+        if (productRepository.existsBySku(request.sku())) {
             throw new DuplicateSkuException(
-                    "Product with SKU " + request.getSku() + " already exists"
+                    "Product with SKU " + request.sku() + " already exists"
             );
         }
 
@@ -57,9 +57,9 @@ public class ProductServiceImpl implements ProductService {
 
         Product product = getProductById(id);
 
-        if (productRepository.existsBySkuAndIdNot(request.getSku(), id)) {
+        if (productRepository.existsBySkuAndIdNot(request.sku(), id)) {
             throw new DuplicateSkuException(
-                    "Another product already uses SKU " + request.getSku()
+                    "Another product already uses SKU " + request.sku()
             );
         }
 
@@ -79,10 +79,10 @@ public class ProductServiceImpl implements ProductService {
             ProductRequest request,
             Product product
     ) {
-        product.setSku(request.getSku());
-        product.setName(request.getName());
-        product.setDescription(request.getDescription());
-        product.setPrice(request.getPrice());
-        product.setActive(request.isActive());
+        product.setSku(request.sku());
+        product.setName(request.name());
+        product.setDescription(request.description());
+        product.setPrice(request.price());
+        product.setActive(Boolean.TRUE.equals(request.active()));
     }
 }
